@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <style>
+    body { font-family: 'Helvetica Neue', Arial, sans-serif; text-align: center; background-color: #eef2f5; margin: 0; padding: 15px; user-select: none; }
+    h1 { color: #2c3e50; font-size: 22px; margin: 5px 0; }
+    #mode-selector { margin-bottom: 15px; display: flex; justify-content: center; gap: 10px; }
+    .mode-btn { font-size: 16px; padding: 8px 16px; border: 2px solid #34495e; border-radius: 20px; background: white; color: #34495e; cursor: pointer; font-weight: bold; }
+    .mode-btn.active { background: #34495e; color: white; }
+    #score-board { font-size: 18px; color: #7f8c8d; margin-bottom: 15px; font-weight: bold; }
+    #question-card { background: white; border-radius: 24px; box-shadow: 0 6px 15px rgba(0,0,0,0.1); padding: 25px 20px; max-width: 400px; margin: 0 auto; }
+    #target-char { font-size: 130px; font-weight: bold; color: #ff5722; margin: 10px 0; line-height: 1.2; display: flex; justify-content: center; align-items: center; min-height: 150px; }
+    #mic-btn { font-size: 22px; padding: 12px 0; border: none; border-radius: 50px; background-color: #2ecc71; color: white; cursor: pointer; box-shadow: 0 4px 6px rgba(0,0,0,0.15); font-weight: bold; width: 85%; margin: 10px auto; display: block; }
+    #mic-btn:active { transform: scale(0.96); }
+    #choice-zone { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; max-width: 300px; margin: 15px auto 0 auto; }
+    .choice-btn { font-size: 40px; font-weight: bold; padding: 15px 0; border: 3px solid #bdc3c7; border-radius: 15px; background: #fff; color: #2c3e50; cursor: pointer; box-shadow: 0 4px 0 #bdc3c7; }
+    .choice-btn:active { transform: translateY(4px); box-shadow: none; }
+    #result-zone { font-size: 90px; margin: 10px 0; height: 100px; line-height: 100px; }
+    #speech-text { font-size: 15px; color: #95a5a6; min-height: 22px; }
+  </style>
+</head>
+<body>
+
+  <h1>ひらがな おと クイズ</h1>
+  
+  <div id="mode-selector">
+    <button id="mode-speech" class="mode-btn active" onclick="switchMode('speech')">🗣️ こえで いう</button>
+    <button id="mode-listen" class="mode-btn" onclick="switchMode('listen')">👂 きいて えらぶ</button>
+  </div>
+
+  <div id="score-board">せいかい: <span id="score-count" style="color:#e74c3c; font-size:24px;">0</span> もん</div>
+  
+  <div id="question-card">
+    <p id="instruction-text" style="font-size:18px; color:#34495e; margin:0; font-weight:bold;">この もじを よんでね！</p>
+    <div id="target-char">さ</div>
+    <button id="mic-btn" onclick="startSpeech()">🎤 おして はなす</button>
+    
+    <div id="choice-zone" style="display: none;">
+      <button class="choice-btn" onclick="checkChoice(this)"></button>
+      <button class="choice-btn" onclick="checkChoice(this)"></button>
+      <button class="choice-btn" onclick="checkChoice(this)"></button>
+      <button class="choice-btn" onclick="checkChoice(this)"></button>
+    </div>
+    
+    <div id="result-zone"></div>
+    <div id="speech-text"></div>
+  </div>
+
+<script>
+  const qList = ['あ', 'い', 'う', 'え', 'お', 'さ', 'し', 'す', 'せ', 'そ', 'た', 'ち', 'つ', 'て', 'と', 'か', 'き', 'く', 'け', 'こ'];
+  let score = 0;
+  let currentMode = 'speech';
+  let currentAnswer = 'さ';
+  let isListening = false;
+
+  // 効果音（Web Audio APIのエラー対策強化版）
+  let audioCtx = null;
+  function initAudio() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playSound(type) {
+    initAudio();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    if (type === 'correct') {
+      osc.frequency.setValueAtTime(660, audioCtx.currentTime);
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.1);
+      gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.25);
+    } else {
+      osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+    }
+  }
+
+  // 音声認識の初期化
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition = null;
+  if (SpeechRecognition) {
+    recognition = new SpeechRecognition();
+    recognition.lang = 'ja-JP';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 3;
+
+    recognition.onresult = (event) => {
+      resetMicButton();
+      let recognizedTexts = [];
+      for (let i = 0; i < event.results.length; i++) {
+        recognizedTexts.push(event.results[i].transcript);
+      }
+      document.getElementById('speech-text').innerText = `きこえた音: "${recognizedTexts[0]}"`;
+
+      let isCorrect = false;
+      for (let text of recognizedTexts) {
+        if (text === currentAnswer || text.includes(currentAnswer) || text === currentAnswer + 'ー') {
+          isCorrect = true; break;
+        }
+      }
+      judge(isCorrect);
+    };
+
+    recognition.onerror = (e) => {
+      console.error(e);
+      resetMicButton();
+      if (e.error === 'not-allowed') {
+        document.getElementById('speech-text').innerText = 'マイクの許可（🔒ボタン）が必要です';
+      } else {
+        document.getElementById('speech-text').innerText = 'もう一回ゆっくりおしてみてね';
+      }
+    };
+
+    recognition.onend = () => { resetMicButton(); };
+  } else {
+    alert('お使いのブラウザは音声認識に対応していません。Google Chromeを使用してください。');
+  }
+
+  function resetMicButton() {
+    isListening = false;
+    const btn = document.getElementById('mic-btn');
+    if (btn) {
+      btn.style.backgroundColor = '#2ecc71';
+      btn.innerText = '🎤 おして はなす';
+    }
+  }
+
+  function startSpeech() {
+    initAudio();
+    if (!recognition || isListening) return;
+    
+    isListening = true;
+    const btn = document.getElementById('mic-btn');
+    document.getElementById('result-zone').innerText = '';
+    document.getElementById('speech-text').innerText = 'きいてるよ...👂';
+    btn.style.backgroundColor = '#e67e22'; 
+    btn.innerText = 'おはなし中...';
+    
+    try {
+      recognition.start();
+    } catch(e) {
+      console.log(e);
+      resetMicButton();
+    }
+  }
+
+  function switchMode(mode) {
+    initAudio();
+    currentMode = mode;
+    document.getElementById('mode-speech').classList.toggle('active', mode === 'speech');
+    document.getElementById('mode-listen').classList.toggle('active', mode === 'listen');
+    
+    if (mode === 'speech') {
+      document.getElementById('instruction-text').innerText = 'この もじを よんでね！';
+      document.getElementById('mic-btn').style.display = 'block';
+      document.getElementById('choice-zone').style.display = 'none';
+    } else {
+      document.getElementById('instruction-text').innerText = 'おとを きいて えらぼう！';
+      document.getElementById('mic-btn').style.display = 'none';
+      document.getElementById('choice-zone').style.display = 'grid';
+    }
+    nextQuestion();
+  }
+
+  function speakWord(text) {
+    window.speechSynthesis.cancel();
+    const uttr = new SpeechSynthesisUtterance(text);
+    uttr.lang = 'ja-JP';
+    uttr.rate = 0.8;
+    window.speechSynthesis.speak(uttr);
+  }
+
+  function checkChoice(btn) {
+    if (document.getElementById('result-zone').innerText !== '') return;
+    judge(btn.innerText === currentAnswer);
+  }
+
+  function judge(isCorrect) {
+    const resZone = document.getElementById('result-zone');
+    if (isCorrect) {
+      resZone.innerText = '⭕️'; resZone.style.color = '#e74c3c';
+      playSound('correct');
+      score++;
+      document.getElementById('score-count').innerText = score;
+      setTimeout(nextQuestion, 1500);
+    } else {
+      resZone.innerText = '❌'; resZone.style.color = '#3498db';
+      playSound('incorrect');
+    }
+  }
+
+  function nextQuestion() {
+    document.getElementById('result-zone').innerText = '';
+    document.getElementById('speech-text').innerText = '';
+    
+    const nextIdx = Math.floor(Math.random() * qList.length);
+    currentAnswer = qList[nextIdx];
+
+    if (currentMode === 'speech') {
+      document.getElementById('target-char').innerText = currentAnswer;
+    } else {
+      document.getElementById('target-char').innerHTML = '<span style="font-size:100px; cursor:pointer;" onclick="speakWord(currentAnswer)">🔊</span>';
+      setTimeout(() => { speakWord(currentAnswer); }, 300);
+
+      let choices = [currentAnswer];
+      while(choices.length < 4) {
+        const wrongChar = qList[Math.floor(Math.random() * qList.length)];
+        if(!choices.includes(wrongChar)) choices.push(wrongChar);
+      }
+      choices.sort(() => Math.random() - 0.5);
+
+      const buttons = document.getElementsByClassName('choice-btn');
+      for(let i = 0; i < 4; i++) {
+        buttons[i].innerText = choices[i];
+      }
+    }
+  }
+</script>
+</body>
+</html>
